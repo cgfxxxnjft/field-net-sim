@@ -66,7 +66,14 @@ class SimModelsTest {
 
     @Test
     fun builtInPresetsAreValidAndContainRuralAndBlackout() {
-        assertTrue(SimPresets.ALL.size >= 6)
+        assertTrue(SimPresets.ALL.size >= 7)
+        val mike = SimPresets.byId("mike_template")!!
+        assertEquals(40, mike.config.latencyMs)
+        assertEquals(30, mike.config.jitterMs)
+        assertEquals(2.0, mike.config.lossPercent, 0.001)
+        assertEquals(0, mike.config.downBandwidthKbps)
+        assertEquals(0, mike.config.upBandwidthKbps)
+
         val rural = SimPresets.byId("rural_tower")!!
         assertFalse(rural.config.blackout)
         assertTrue(rural.config.upBandwidthKbps in 100..500)

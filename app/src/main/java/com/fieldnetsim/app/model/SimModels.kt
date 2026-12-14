@@ -119,6 +119,28 @@ data class SimPreset(
 object SimPresets {
     val ALL: List<SimPreset> = listOf(
         SimPreset(
+            id = "mike_template",
+            name = "Mike's Template (40ms / 2%)",
+            shortTag = "MIKE",
+            badgeColorHex = 0xFF10B981,
+            plainEnglishDesc = "Mike's exact setup: 40 ms latency, ±30 ms jitter, 2% packet loss, Unlimited speed — runs all 3 together in 1 tap!",
+            config = ImpairmentConfig(
+                enabled = true,
+                blackout = false,
+                latencyMs = 40,
+                jitterMs = 30,
+                lossPercent = 2.0,
+                burstCorrelation = 0.0,
+                downBandwidthKbps = 0,
+                upBandwidthKbps = 0,
+                direction = TrafficDirection.BOTH,
+                preserveOrder = true,
+                autoRecoverMs = 0L,
+                presetId = "mike_template",
+                presetName = "Mike's Template"
+            )
+        ),
+        SimPreset(
             id = "rural_tower",
             name = "Weak Rural Tower",
             shortTag = "RURAL",
