@@ -197,9 +197,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         prefs.setHoldToTrigger(enabled)
         _holdToTrigger.value = enabled
         if (enabled) {
-            // Auto-lock position so Push-to-Hold triggers at 0ms with zero drag interference!
+            // Auto-lock position & disable Click-Through Combo so Push-to-Hold works at 0ms cleanly!
             prefs.setOverlayLocked(true)
             _overlayLocked.value = true
+            prefs.setComboClickThroughEnabled(false)
+            _comboEnabled.value = false
         }
         if (stats.value.vpnRunning) {
             FieldNetVpnService.sendUpdateOverlay(appContext)
@@ -227,6 +229,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setComboEnabled(enabled: Boolean) {
         prefs.setComboClickThroughEnabled(enabled)
         _comboEnabled.value = enabled
+        if (enabled) {
+            // Mutually exclusive with Push-to-Hold so tap-through never collides with holding.
+            prefs.setHoldToTrigger(false)
+            _holdToTrigger.value = false
+        }
         if (stats.value.vpnRunning) {
             FieldNetVpnService.sendUpdateOverlay(appContext)
         }
