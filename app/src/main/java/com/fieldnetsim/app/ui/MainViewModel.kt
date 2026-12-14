@@ -51,6 +51,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _overlayLocked = MutableStateFlow(prefs.isOverlayLocked())
     val overlayLocked: StateFlow<Boolean> = _overlayLocked.asStateFlow()
 
+    private val _holdToTrigger = MutableStateFlow(prefs.isHoldToTrigger())
+    val holdToTrigger: StateFlow<Boolean> = _holdToTrigger.asStateFlow()
+
     private val _overlayAlpha = MutableStateFlow(prefs.getOverlayAlpha())
     val overlayAlpha: StateFlow<Float> = _overlayAlpha.asStateFlow()
 
@@ -88,7 +91,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         SimStateBus.updateArmedConfig(prefs.getActiveConfigForSelectedPreset())
         loadInstalledApps()
 
-        // Keep Compose switches synced whenever user toggles Lock or Combo inside the floating arrow menu!
+        // Keep Compose switches synced whenever user toggles Lock, Hold, or Combo inside the floating arrow menu!
         viewModelScope.launch {
             SimStateBus.overlayPrefsRevision.collect {
                 syncOverlayPrefsFromDisk()
@@ -98,6 +101,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun syncOverlayPrefsFromDisk() {
         _overlayLocked.value = prefs.isOverlayLocked()
+        _holdToTrigger.value = prefs.isHoldToTrigger()
         _comboEnabled.value = prefs.isComboClickThroughEnabled()
         _comboBehindFirst.value = prefs.isComboBehindFirst()
         _comboDelayMs.value = prefs.getComboDelayMs()
@@ -184,6 +188,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setOverlayLocked(locked: Boolean) {
         prefs.setOverlayLocked(locked)
         _overlayLocked.value = locked
+        if (stats.value.vpnRunning) {
+            FieldNetVpnService.sendUpdateOverlay(appContext)
+        }
+    }
+
+    fun setHoldToTrigger(enabled: Boolean) {
+        prefs.setHoldToTrigger(enabled)
+        _holdToTrigger.value = enabled
+        if (enabled) {
+            // Auto-lock position so Push-to-Hold triggers at 0ms with zero drag interference!
+            prefs.setOverlayLocked(true)
+            _overlayLocked.value = true
+        }
         if (stats.value.vpnRunning) {
             FieldNetVpnService.sendUpdateOverlay(appContext)
         }

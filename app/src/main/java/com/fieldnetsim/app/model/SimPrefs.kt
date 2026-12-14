@@ -82,6 +82,13 @@ class SimPrefs(context: Context) {
         prefs.edit().putLong(KEY_COMBO_DELAY_MS, delayMs.coerceIn(0L, 500L)).apply()
     }
 
+    /** True = Push-to-Hold (press & hold finger to activate, release finger to instantly restore Normal). */
+    fun isHoldToTrigger(): Boolean = prefs.getBoolean(KEY_HOLD_TO_TRIGGER, false)
+
+    fun setHoldToTrigger(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_HOLD_TO_TRIGGER, enabled).apply()
+    }
+
     fun getTargetPackages(): Set<String> =
         prefs.getStringSet(KEY_TARGET_PACKAGES, emptySet())?.toSet() ?: emptySet()
 
@@ -110,6 +117,7 @@ class SimPrefs(context: Context) {
         private const val KEY_COMBO_ENABLED = "combo_click_through_enabled"
         private const val KEY_COMBO_BEHIND_FIRST = "combo_behind_first"
         private const val KEY_COMBO_DELAY_MS = "combo_delay_ms"
+        private const val KEY_HOLD_TO_TRIGGER = "hold_to_trigger_mode"
         private const val KEY_TARGET_PACKAGES = "target_packages"
 
         fun defaultCustomConfig(): ImpairmentConfig = ImpairmentConfig(

@@ -2,6 +2,7 @@ package com.fieldnetsim.app.overlay
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.content.Intent
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.Typeface
@@ -10,7 +11,6 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
 import android.util.TypedValue
-import android.view.Choreographer
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
@@ -18,6 +18,7 @@ import android.view.View
 import android.view.WindowManager
 import android.widget.LinearLayout
 import android.widget.TextView
+import android.widget.Toast
 import com.fieldnetsim.app.model.EngineStats
 import com.fieldnetsim.app.model.ImpairmentConfig
 import com.fieldnetsim.app.model.OverlayStyle
@@ -29,10 +30,12 @@ import kotlin.math.abs
 
 /**
  * High-speed Android WindowManager floating overlay supporting:
- * 1) Lock / Unlock Position right inside the overlay's dropdown arrow menu (and Stream Deck header)
- * 2) Instant ACTION_DOWN touch response when locked + optimistic color flip + haptic feedback
- * 3) Ultra-fast Click-Through Combo Mode (Behind First or Network First + configurable ms offset)
- * 4) Adjustable Transparency (Opacity) and Scale so you can place it right over Submit/Upload buttons
+ * 1) Push-to-Hold (press finger = ON instantly, release finger = Normal instantly!) OR Tap Toggle
+ * 2) Lock / Unlock Position right inside the overlay's dropdown arrow menu (and Stream Deck header)
+ * 3) Instant ACTION_DOWN touch response when locked (standard & hold modes) + haptic feedback
+ * 4) Reliable Click-Through Combo Mode (fires on ACTION_UP so physical finger never cancels
+ *    Android Accessibility dispatchGesture, with 25ms InputFlinger settle + 25ms tap stroke!)
+ * 5) Adjustable Transparency (Opacity) and Scale
  */
 class FloatingOverlayManager(
     private val context: Context,
@@ -51,6 +54,7 @@ class FloatingOverlayManager(
     private var currentScale: Float = 1.0f
     private var lastStats: EngineStats = EngineStats()
     private val comboInFlight = AtomicBoolean(false)
+    private var holdSessionActive = false
 
     // Field Pill references
     private var pillDot: View? = null
@@ -59,6 +63,7 @@ class FloatingOverlayManager(
     private var pillContainer: LinearLayout? = null
     private var presetDrawer: LinearLayout? = null
     private var drawerLockBtn: TextView? = null
+    private var drawerHoldBtn: TextView? = null
     private var drawerComboBtn: TextView? = null
     private var drawerOpen = false
 
@@ -147,6 +152,7 @@ class FloatingOverlayManager(
         pillContainer = null
         presetDrawer = null
         drawerLockBtn = null
+        drawerHoldBtn = null
         drawerComboBtn = null
         deckStatusText = null
         deckLockBtn = null
@@ -156,6 +162,7 @@ class FloatingOverlayManager(
         deckBtnLowUp = null
         deckBtnDrop = null
         comboInFlight.set(false)
+        holdSessionActive = false
         SimStateBus.updateOverlayVisible(false)
     }
 
@@ -183,7 +190,6 @@ class FloatingOverlayManager(
         pillDot = dot
         pill.addView(dot)
 
-        // Main touch target (separated cleanly from the arrow button on the right)
         val mainTapArea = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(0, 0, sdp(6), 0)
@@ -207,7 +213,6 @@ class FloatingOverlayManager(
         mainTapArea.addView(sub)
         pill.addView(mainTapArea)
 
-        // Dedicated arrow button on the right opens presets + Lock/Unlock + Combo toggle
         val chevron = TextView(context).apply {
             text = "▾"
             setTextColor(0xFFCBD5E1.toInt())
@@ -222,9 +227,14 @@ class FloatingOverlayManager(
         }
         pill.addView(chevron)
 
-        attachFastTouchAndDrag(mainTapArea, params) { rawX, rawY ->
-            handlePrimaryPillTrigger(mainTapArea, rawX, rawY)
-        }
+        attachFastTouchHoldAndDrag(
+            target = mainTapArea,
+            params = params,
+            onInstantTapDown = { rawX, rawY -> handleInstantTapDown(mainTapArea, rawX, rawY) },
+            onTapUpForCombo = { rawX, rawY -> handleComboTapUp(mainTapArea, rawX, rawY) },
+            onHoldPress = { handleHoldStart(mainTapArea) },
+            onHoldRelease = { handleHoldEnd() }
+        )
         wrapper.addView(pill)
 
         // Dropdown menu under the arrow button
@@ -242,7 +252,7 @@ class FloatingOverlayManager(
         }
         presetDrawer = drawer
 
-        // 1) Lock / Unlock Position right inside the arrow drawer!
+        // 1) Lock / Unlock Position
         val lockBtn = makeDrawerButton("Lock Position (Instant Tap)", 0xFF38BDF8.toInt()) {
             val nextLocked = !prefs.isOverlayLocked()
             prefs.setOverlayLocked(nextLocked)
@@ -256,10 +266,43 @@ class FloatingOverlayManager(
         drawerLockBtn = lockBtn
         drawer.addView(lockBtn)
 
-        // 2) Click-Through Combo Mode quick toggle right inside the arrow drawer!
+        // 2) Push-to-Hold vs Tap Toggle mode right inside the arrow drawer!
+        val holdBtn = makeDrawerButton("Mode: Tap Toggle (Switch to Hold)", 0xFFF59E0B.toInt()) {
+            val nextHold = !prefs.isHoldToTrigger()
+            prefs.setHoldToTrigger(nextHold)
+            if (nextHold) {
+                // Auto-lock position so Push-to-Hold fires instantaneously with zero drag conflict!
+                prefs.setOverlayLocked(true)
+            }
+            refreshMenuButtons()
+            renderStats(lastStats)
+            onOverlayPrefsChanged()
+            drawerOpen = false
+            drawer.visibility = View.GONE
+            chevron.text = "▾"
+        }
+        drawerHoldBtn = holdBtn
+        drawer.addView(holdBtn)
+
+        // 3) Click-Through Combo Mode toggle — opens Accessibility Settings directly if helper isn't enabled yet!
         val comboBtn = makeDrawerButton("Click-Through Behind: OFF", 0xFFA855F7.toInt()) {
-            val nextCombo = !prefs.isComboClickThroughEnabled()
-            prefs.setComboClickThroughEnabled(nextCombo)
+            val accReady = FieldNetAccessibilityService.isEnabled(context)
+            val currentlyOn = prefs.isComboClickThroughEnabled()
+            if (currentlyOn && !accReady) {
+                // User tapped "Enable Helper!" -> open Accessibility Settings directly!
+                openAccessibilitySettingsFromOverlay()
+            } else {
+                val nextCombo = !currentlyOn
+                prefs.setComboClickThroughEnabled(nextCombo)
+                if (nextCombo && !accReady) {
+                    Toast.makeText(
+                        context,
+                        "Enable FieldNet Sim in Accessibility → Installed apps for Click-Through!",
+                        Toast.LENGTH_LONG
+                    ).show()
+                    openAccessibilitySettingsFromOverlay()
+                }
+            }
             refreshMenuButtons()
             renderStats(lastStats)
             onOverlayPrefsChanged()
@@ -270,7 +313,6 @@ class FloatingOverlayManager(
         drawerComboBtn = comboBtn
         drawer.addView(comboBtn)
 
-        // Divider spacing
         drawer.addView(View(context).apply {
             layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(1)).apply {
                 topMargin = dp(2)
@@ -279,7 +321,7 @@ class FloatingOverlayManager(
             setBackgroundColor(0xFF334155.toInt())
         })
 
-        // 3) Presets list
+        // 4) Presets list
         drawer.addView(makeDrawerButton("Normal (Full Speed)", 0xFF22C55E.toInt()) {
             drawerOpen = false
             drawer.visibility = View.GONE
@@ -310,8 +352,17 @@ class FloatingOverlayManager(
         return wrapper
     }
 
+    private fun openAccessibilitySettingsFromOverlay() {
+        runCatching {
+            val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            context.startActivity(intent)
+        }
+    }
+
     private fun refreshMenuButtons() {
         val locked = prefs.isOverlayLocked()
+        val holdMode = prefs.isHoldToTrigger()
         val comboOn = prefs.isComboClickThroughEnabled()
         val accReady = FieldNetAccessibilityService.isEnabled(context)
 
@@ -325,15 +376,25 @@ class FloatingOverlayManager(
             )
         }
 
+        drawerHoldBtn?.apply {
+            text = if (holdMode) "Mode: Push-to-Hold (ON)" else "Mode: Tap Toggle (Switch to Hold)"
+            background = roundedBg(
+                fillColor = if (holdMode) 0xFF78350F.toInt() else 0xFF1E293B.toInt(),
+                strokeColor = if (holdMode) 0xFFF59E0B.toInt() else 0xFF475569.toInt(),
+                radiusPx = dp(10),
+                strokePx = dp(1)
+            )
+        }
+
         drawerComboBtn?.apply {
             text = when {
-                comboOn && accReady -> "Click-Through Behind: ON"
-                comboOn && !accReady -> "Click-Through: Enable Helper!"
+                comboOn && accReady -> "Click-Through Behind: ON ✓"
+                comboOn && !accReady -> "Tap to Enable Accessibility Helper!"
                 else -> "Click-Through Behind: OFF"
             }
             background = roundedBg(
-                fillColor = if (comboOn) 0xFF4C1D95.toInt() else 0xFF1E293B.toInt(),
-                strokeColor = if (comboOn) 0xFFA855F7.toInt() else 0xFF475569.toInt(),
+                fillColor = if (comboOn && accReady) 0xFF4C1D95.toInt() else if (comboOn) 0xFF7C2D12.toInt() else 0xFF1E293B.toInt(),
+                strokeColor = if (comboOn && accReady) 0xFFA855F7.toInt() else if (comboOn) 0xFFF59E0B.toInt() else 0xFF475569.toInt(),
                 radiusPx = dp(10),
                 strokePx = dp(1)
             )
@@ -414,13 +475,26 @@ class FloatingOverlayManager(
         }
         header.addView(collapseBtn)
 
-        attachFastTouchAndDrag(header, params) { _, _ ->
-            if (deckCollapsed) {
-                deckCollapsed = false
-                deckBody?.visibility = View.VISIBLE
-                collapseBtn.text = "—"
-            }
-        }
+        attachFastTouchHoldAndDrag(
+            target = header,
+            params = params,
+            onInstantTapDown = { _, _ ->
+                if (deckCollapsed) {
+                    deckCollapsed = false
+                    deckBody?.visibility = View.VISIBLE
+                    collapseBtn.text = "—"
+                }
+            },
+            onTapUpForCombo = { _, _ ->
+                if (deckCollapsed) {
+                    deckCollapsed = false
+                    deckBody?.visibility = View.VISIBLE
+                    collapseBtn.text = "—"
+                }
+            },
+            onHoldPress = {},
+            onHoldRelease = {}
+        )
         card.addView(header)
 
         val body = LinearLayout(context).apply {
@@ -428,19 +502,19 @@ class FloatingOverlayManager(
         }
         deckBody = body
 
-        val btnNorm = makeInstantDeckKey("NORM", 0xFF16A34A.toInt()) { onRestoreNormal() }
-        val btnJitter = makeInstantDeckKey("JITTER", 0xFF9333EA.toInt()) {
-            val preset = SimPresets.byId("stream_jitter") ?: SimPresets.ALL[3]
+        val btnNorm = makeInstantDeckKey("NORM", 0xFF16A34A.toInt(), supportHoldRelease = false) { onRestoreNormal() }
+        val btnJitter = makeInstantDeckKey("JITTER", 0xFF9333EA.toInt(), supportHoldRelease = true) {
+            val preset = SimPresets.byId("stream_jitter") ?: SimPresets.ALL[4]
             prefs.setSelectedPresetId(preset.id)
             onApplyConfig(preset.config)
         }
-        val btnLowUp = makeInstantDeckKey("LOW UP", 0xFF0284C7.toInt()) {
-            val preset = SimPresets.byId("weak_upload") ?: SimPresets.ALL[4]
+        val btnLowUp = makeInstantDeckKey("LOW UP", 0xFF0284C7.toInt(), supportHoldRelease = true) {
+            val preset = SimPresets.byId("weak_upload") ?: SimPresets.ALL[5]
             prefs.setSelectedPresetId(preset.id)
             onApplyConfig(preset.config)
         }
-        val btnDrop = makeInstantDeckKey("DROP", 0xFFDC2626.toInt()) {
-            val preset = SimPresets.byId("quick_blackout") ?: SimPresets.ALL[1]
+        val btnDrop = makeInstantDeckKey("DROP", 0xFFDC2626.toInt(), supportHoldRelease = true) {
+            val preset = SimPresets.byId("quick_blackout") ?: SimPresets.ALL[2]
             prefs.setSelectedPresetId(preset.id)
             onApplyConfig(preset.config)
         }
@@ -460,7 +534,12 @@ class FloatingOverlayManager(
     }
 
     @SuppressLint("ClickableViewAccessibility")
-    private fun makeInstantDeckKey(label: String, color: Int, onTrigger: () -> Unit): TextView {
+    private fun makeInstantDeckKey(
+        label: String,
+        color: Int,
+        supportHoldRelease: Boolean,
+        onTrigger: () -> Unit
+    ): TextView {
         return TextView(context).apply {
             text = label
             gravity = Gravity.CENTER
@@ -475,43 +554,80 @@ class FloatingOverlayManager(
             ).apply {
                 marginEnd = dp(5)
             }
-            // Instant ACTION_DOWN response for Stream Deck keys!
             setOnTouchListener { v, event ->
-                if (event.actionMasked == MotionEvent.ACTION_DOWN) {
-                    v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
-                    onTrigger()
-                    true
-                } else {
-                    true
+                when (event.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> {
+                        v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                        onTrigger()
+                        true
+                    }
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                        if (supportHoldRelease && prefs.isHoldToTrigger()) {
+                            onRestoreNormal()
+                        }
+                        true
+                    }
+                    else -> true
                 }
             }
         }
     }
 
-    /**
-     * Core trigger handler for Field Pill:
-     * - Provides instant haptic feedback & optimistic UI flip
-     * - When Click-Through Combo Mode is enabled AND we are starting a test (Normal -> Active):
-     *   - Behind First (default): briefly flips overlay pass-through, taps the Submit/Upload button
-     *     underneath on the very next frame (~5-11ms), then immediately fires the network trigger!
-     *   - Network First: fires network trigger at 0ms, then clicks behind on the very next frame!
-     */
-    private fun handlePrimaryPillTrigger(sourceView: View, rawX: Float, rawY: Float) {
+    /** Push-to-Hold press: activates immediately on finger-down (0ms)! */
+    private fun handleHoldStart(sourceView: View) {
         sourceView.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+        holdSessionActive = true
+        val armed = prefs.getActiveConfigForSelectedPreset().copy(enabled = true)
+        optimisticFlipUi(startingTest = true)
+        onApplyConfig(armed)
+    }
 
+    /** Push-to-Hold release: restores Normal the instant finger lifts (0ms)! */
+    private fun handleHoldEnd() {
+        if (comboInFlight.get()) return
+        if (!holdSessionActive) return
+        holdSessionActive = false
+        optimisticFlipUi(startingTest = false)
+        onRestoreNormal()
+    }
+
+    /** Standard instant tap on ACTION_DOWN (used when Combo Click-Through is OFF). */
+    private fun handleInstantTapDown(sourceView: View, rawX: Float, rawY: Float) {
+        sourceView.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
         val isCurrentlyNormal = !lastStats.impairmentActive
-        val comboEnabled = prefs.isComboClickThroughEnabled()
+        optimisticFlipUi(startingTest = isCurrentlyNormal)
+        onToggleArmed()
+    }
+
+    /**
+     * Click-Through Combo handler — ALWAYS runs on ACTION_UP (after the user's physical finger
+     * lifts off the glass!) so Android's InputDispatcher NEVER cancels Accessibility dispatchGesture.
+     */
+    private fun handleComboTapUp(sourceView: View, rawX: Float, rawY: Float) {
+        sourceView.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+        val isCurrentlyNormal = !lastStats.impairmentActive
         val accService = FieldNetAccessibilityService.getInstance()
 
-        // Only fire pass-through click when STARTING a test (never double-submit when restoring Normal).
-        if (isCurrentlyNormal && comboEnabled && accService != null) {
-            executeComboClickThrough(accService, rawX, rawY)
+        if (!isCurrentlyNormal) {
+            // Restoring back to Normal — do NOT click behind again (avoids double-submitting!).
+            optimisticFlipUi(startingTest = false)
+            onRestoreNormal()
             return
         }
 
-        // Standard instant trigger with optimistic visual update!
-        optimisticFlipUi(startingTest = isCurrentlyNormal)
-        onToggleArmed()
+        if (accService == null) {
+            // Helper wasn't turned ON in Android Accessibility settings yet!
+            Toast.makeText(
+                context,
+                "Click-Through needs FieldNet Sim turned ON in Android Accessibility Settings!",
+                Toast.LENGTH_SHORT
+            ).show()
+            optimisticFlipUi(startingTest = true)
+            onToggleArmed()
+            return
+        }
+
+        executeComboClickThrough(accService, rawX, rawY)
     }
 
     private fun executeComboClickThrough(
@@ -534,13 +650,14 @@ class FloatingOverlayManager(
         val behindFirst = prefs.isComboBehindFirst()
         val delayMs = prefs.getComboDelayMs()
 
-        // If user chose "Network First", trigger impairment at 0ms BEFORE clicking behind.
+        // If user chose "Network First", fire network test immediately before clicking behind.
         if (!behindFirst) {
             optimisticFlipUi(startingTest = true)
             onToggleArmed()
         }
 
-        // Temporarily make overlay pass-through so the synthetic tap lands directly on the app underneath.
+        // 1) Make overlay pass-through (FLAG_NOT_TOUCHABLE) so the synthetic tap passes straight through
+        //    to the Submit / Upload / icon button directly behind (rawX, rawY).
         val originalFlags = params.flags
         params.flags = originalFlags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
         runCatching { wm.updateViewLayout(view, params) }
@@ -553,14 +670,17 @@ class FloatingOverlayManager(
                 comboInFlight.set(false)
             }
         }
-        // Hard safety guard so overlay can NEVER stay non-touchable.
-        mainHandler.postDelayed(restoreTouchable, 160L)
+        // Hard safety guard so overlay can NEVER stay stuck non-touchable.
+        mainHandler.postDelayed(restoreTouchable, 260L)
 
-        // Dispatch tap on the exact next VSync frame (~5-11ms) right after InputFlinger commits NOT_TOUCHABLE.
-        Choreographer.getInstance().postFrameCallback {
-            val started = accService.dispatchQuickTap(rawX, rawY, durationMs = 6L) {
+        // 2) Wait 25ms (~2 frames on 60/90Hz) for SurfaceFlinger/InputFlinger to commit NOT_TOUCHABLE,
+        //    then dispatch a reliable 25ms tap stroke (spanning 2 frames so Samsung One UI & launcher
+        //    icons register it 100% reliably!).
+        mainHandler.postDelayed({
+            val started = accService.dispatchQuickTap(rawX, rawY, durationMs = 25L) { completed ->
                 mainHandler.post {
-                    restoreTouchable.run()
+                    // Brief 20ms grace before re-enabling touch so underlying app finishes processing UP.
+                    mainHandler.postDelayed(restoreTouchable, 20L)
                     if (behindFirst) {
                         if (delayMs <= 0L) {
                             optimisticFlipUi(startingTest = true)
@@ -572,6 +692,9 @@ class FloatingOverlayManager(
                             }, delayMs)
                         }
                     }
+                    if (!completed) {
+                        pillSub?.text = "Tap cancelled — try quick tap"
+                    }
                 }
             }
             if (!started) {
@@ -581,10 +704,9 @@ class FloatingOverlayManager(
                     onToggleArmed()
                 }
             }
-        }
+        }, 25L)
     }
 
-    /** Updates pill colors immediately on touch-down without waiting for Go stats round-trip. */
     private fun optimisticFlipUi(startingTest: Boolean) {
         if (currentStyle != OverlayStyle.FIELD_PILL) return
         if (!startingTest) {
@@ -607,16 +729,18 @@ class FloatingOverlayManager(
     private fun renderStats(stats: EngineStats) {
         val armed = prefs.getActiveConfigForSelectedPreset()
         val locked = prefs.isOverlayLocked()
-        val comboReady = prefs.isComboClickThroughEnabled() && FieldNetAccessibilityService.isEnabled(context)
+        val holdMode = prefs.isHoldToTrigger()
+        val comboOn = prefs.isComboClickThroughEnabled()
+        val accReady = FieldNetAccessibilityService.isEnabled(context)
+        val comboReady = comboOn && accReady
 
-        val countdownText = if (stats.remainingRecoverMs > 0) {
-            if (stats.remainingRecoverMs < 1000L) {
-                "${stats.remainingRecoverMs}ms left"
-            } else {
-                String.format("%.1fs left", stats.remainingRecoverMs / 1000.0)
+        val activeSubText = when {
+            holdMode && holdSessionActive -> "Release finger to stop"
+            stats.remainingRecoverMs > 0 -> {
+                if (stats.remainingRecoverMs < 1000L) "${stats.remainingRecoverMs}ms left"
+                else String.format("%.1fs left", stats.remainingRecoverMs / 1000.0)
             }
-        } else {
-            "Tap to restore"
+            else -> "Tap to restore"
         }
 
         if (currentStyle == OverlayStyle.FIELD_PILL) {
@@ -625,37 +749,54 @@ class FloatingOverlayManager(
                     pillDot?.background = circleBg(0xFFEF4444.toInt())
                     pillContainer?.background = roundedBg(0xF02B0B0E.toInt(), 0xFFEF4444.toInt(), sdp(24), dp(2))
                     pillTitle?.text = "BLACKOUT"
-                    pillSub?.text = countdownText
+                    pillSub?.text = activeSubText
                     pillSub?.setTextColor(0xFFFCA5A5.toInt())
                 }
                 stats.impairmentActive -> {
                     pillDot?.background = circleBg(0xFFF59E0B.toInt())
                     pillContainer?.background = roundedBg(0xF0261A07.toInt(), 0xFFF59E0B.toInt(), sdp(24), dp(2))
                     pillTitle?.text = stats.presetName.uppercase().take(14)
-                    pillSub?.text = countdownText
+                    pillSub?.text = activeSubText
                     pillSub?.setTextColor(0xFFFDE68A.toInt())
                 }
                 else -> {
                     pillDot?.background = circleBg(0xFF22C55E.toInt())
                     pillContainer?.background = roundedBg(0xEB0E1624.toInt(), 0xFF22C55E.toInt(), sdp(24), dp(2))
-                    pillTitle?.text = if (comboReady) "COMBO READY" else "NORMAL"
-                    val prefix = if (locked) "🔒 " else ""
+                    pillTitle?.text = when {
+                        comboReady -> "COMBO READY"
+                        comboOn && !accReady -> "ENABLE HELPER"
+                        holdMode && locked -> "HOLD TO TEST"
+                        else -> "NORMAL"
+                    }
+                    val prefix = when {
+                        holdMode && !locked -> "UNLOCKED • "
+                        locked -> "🔒 "
+                        else -> ""
+                    }
                     pillSub?.text = "$prefix${armed.presetName.take(15)}"
-                    pillSub?.setTextColor(if (comboReady) 0xFFD8B4FE.toInt() else 0xFF94A3B8.toInt())
+                    pillSub?.setTextColor(
+                        when {
+                            comboReady -> 0xFFD8B4FE.toInt()
+                            comboOn && !accReady -> 0xFFFBBF24.toInt()
+                            holdMode -> 0xFFFDE68A.toInt()
+                            else -> 0xFF94A3B8.toInt()
+                        }
+                    )
                 }
             }
         } else {
+            val deckModeTag = if (holdMode) "HOLD" else "TAP"
             when {
                 stats.blackoutActive -> {
-                    deckStatusText?.text = "● BLACKOUT • $countdownText"
+                    deckStatusText?.text = "● BLACKOUT • $activeSubText"
                     deckStatusText?.setTextColor(0xFFEF4444.toInt())
                 }
                 stats.impairmentActive -> {
-                    deckStatusText?.text = "● ${stats.presetName.uppercase().take(14)} • $countdownText"
+                    deckStatusText?.text = "● ${stats.presetName.uppercase().take(14)} • $activeSubText"
                     deckStatusText?.setTextColor(0xFFF59E0B.toInt())
                 }
                 else -> {
-                    deckStatusText?.text = "● STREAM DECK • NORMAL"
+                    deckStatusText?.text = "● DECK ($deckModeTag) • NORMAL"
                     deckStatusText?.setTextColor(0xFF22C55E.toInt())
                 }
             }
@@ -678,14 +819,21 @@ class FloatingOverlayManager(
     }
 
     /**
-     * When LOCKED: fires instantaneously on ACTION_DOWN (0ms finger-lift wait!).
-     * When UNLOCKED: allows smooth dragging and remembers exact (x, y) placement on release.
+     * Touch state machine tuned for maximum speed & 100% Samsung One UI reliability:
+     * - If Combo Click-Through is ON: triggers cleanly on ACTION_UP (after finger lifts) so
+     *   Android Accessibility dispatchGesture is never cancelled by a resting finger!
+     * - Else if LOCKED + HOLD MODE: Finger DOWN = instant ON (0ms), Finger UP/CANCEL = instant Normal (0ms)!
+     * - Else if LOCKED + TAP MODE: Finger DOWN = instant toggle (0ms)!
+     * - Else (UNLOCKED): Drag smoothly & save exact position; quick tap still triggers cleanly!
      */
     @SuppressLint("ClickableViewAccessibility")
-    private fun attachFastTouchAndDrag(
+    private fun attachFastTouchHoldAndDrag(
         target: View,
         params: WindowManager.LayoutParams,
-        onTap: (rawX: Float, rawY: Float) -> Unit
+        onInstantTapDown: (rawX: Float, rawY: Float) -> Unit,
+        onTapUpForCombo: (rawX: Float, rawY: Float) -> Unit,
+        onHoldPress: () -> Unit,
+        onHoldRelease: () -> Unit
     ) {
         var initialX = 0
         var initialY = 0
@@ -696,14 +844,37 @@ class FloatingOverlayManager(
 
         target.setOnTouchListener { _, event ->
             val locked = prefs.isOverlayLocked()
+            val holdMode = prefs.isHoldToTrigger()
+            val comboOn = prefs.isComboClickThroughEnabled()
+
             if (locked) {
-                // LOCKED MODE = Zero drag-check delay, fire on exact touch-down millisecond!
-                if (event.actionMasked == MotionEvent.ACTION_DOWN) {
-                    onTap(event.rawX, event.rawY)
+                if (comboOn) {
+                    // Combo mode MUST fire on ACTION_UP after physical finger lifts so Android
+                    // allows the synthetic Accessibility tap to click the icon/button underneath!
+                    if (event.actionMasked == MotionEvent.ACTION_UP) {
+                        onTapUpForCombo(event.rawX, event.rawY)
+                    }
+                    return@setOnTouchListener true
+                }
+
+                when (event.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> {
+                        if (holdMode) {
+                            onHoldPress()
+                        } else {
+                            onInstantTapDown(event.rawX, event.rawY)
+                        }
+                    }
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                        if (holdMode) {
+                            onHoldRelease()
+                        }
+                    }
                 }
                 return@setOnTouchListener true
             }
 
+            // UNLOCKED MODE (draggable)
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     initialX = params.x
@@ -729,8 +900,10 @@ class FloatingOverlayManager(
                 MotionEvent.ACTION_UP -> {
                     if (moved) {
                         prefs.saveOverlayPosition(params.x, params.y)
+                    } else if (comboOn) {
+                        onTapUpForCombo(event.rawX, event.rawY)
                     } else {
-                        onTap(event.rawX, event.rawY)
+                        onInstantTapDown(event.rawX, event.rawY)
                     }
                     true
                 }

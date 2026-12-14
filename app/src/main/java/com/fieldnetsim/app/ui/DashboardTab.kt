@@ -66,6 +66,7 @@ fun DashboardTab(
     val overlayEnabled by vm.overlayEnabled.collectAsState()
     val overlayStyle by vm.overlayStyle.collectAsState()
     val overlayLocked by vm.overlayLocked.collectAsState()
+    val holdToTrigger by vm.holdToTrigger.collectAsState()
     val comboEnabled by vm.comboEnabled.collectAsState()
     val hasAccPerm by vm.hasAccessibilityPermission.collectAsState()
     val hasOverlayPerm by vm.hasOverlayPermission.collectAsState()
@@ -280,9 +281,10 @@ fun DashboardTab(
                             )
                             Text(
                                 text = if (hasOverlayPerm) {
-                                    val lockLabel = if (overlayLocked) "Locked (Instant Tap)" else "Unlocked (Draggable)"
+                                    val modeLabel = if (holdToTrigger) "Push-to-Hold" else "Tap Toggle"
+                                    val lockLabel = if (overlayLocked) "Locked" else "Draggable"
                                     val comboLabel = if (comboEnabled && hasAccPerm) " • Click-Through ON" else ""
-                                    "$lockLabel$comboLabel"
+                                    "$modeLabel • $lockLabel$comboLabel"
                                 } else {
                                     "Tap Grant Permission to show over other apps"
                                 },

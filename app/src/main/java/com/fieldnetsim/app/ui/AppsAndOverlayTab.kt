@@ -65,6 +65,7 @@ fun AppsAndOverlayTab(
 ) {
     val overlayStyle by vm.overlayStyle.collectAsState()
     val overlayLocked by vm.overlayLocked.collectAsState()
+    val holdToTrigger by vm.holdToTrigger.collectAsState()
     val overlayAlpha by vm.overlayAlpha.collectAsState()
     val overlayScale by vm.overlayScale.collectAsState()
     val comboEnabled by vm.comboEnabled.collectAsState()
@@ -282,6 +283,51 @@ fun AppsAndOverlayTab(
                         fontWeight = FontWeight.Bold
                     )
                     Spacer(Modifier.height(8.dp))
+
+                    Text(
+                        text = "Button Trigger Mode",
+                        color = TextPrimary,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = if (holdToTrigger) {
+                            "Push-to-Hold: Put finger ON = starts instantly! Lift finger OFF = turns off instantly! (Also switchable in the pill's ▾ menu.)"
+                        } else {
+                            "Tap Toggle: Tap once to turn ON, tap again (or wait for timer) to turn OFF."
+                        },
+                        color = TextMuted,
+                        fontSize = 11.sp,
+                        lineHeight = 15.sp
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        FilterChip(
+                            selected = !holdToTrigger,
+                            onClick = { vm.setHoldToTrigger(false) },
+                            label = { Text("Tap Toggle", fontSize = 12.sp) },
+                            modifier = Modifier.weight(1f),
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = AccentBlue.copy(alpha = 0.22f),
+                                selectedLabelColor = AccentBlue
+                            )
+                        )
+                        FilterChip(
+                            selected = holdToTrigger,
+                            onClick = { vm.setHoldToTrigger(true) },
+                            label = { Text("Push-to-Hold", fontSize = 12.sp, fontWeight = FontWeight.Bold) },
+                            modifier = Modifier.weight(1f),
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = AccentAmber.copy(alpha = 0.25f),
+                                selectedLabelColor = AccentAmber
+                            )
+                        )
+                    }
+
+                    Spacer(Modifier.height(10.dp))
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
