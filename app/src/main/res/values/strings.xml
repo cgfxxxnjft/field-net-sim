@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">FieldNet Sim</string>
+    <string name="accessibility_description">Optional Click-Through Combo helper: lets a single tap on the FieldNet Sim floating button also tap the Submit or Upload button directly behind it. Does not read screen content.</string>
+</resources>

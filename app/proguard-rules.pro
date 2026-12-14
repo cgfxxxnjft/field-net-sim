@@ -1,0 +1,2 @@
+-keep class com.fieldnetsim.app.model.** { *; }
+-dontwarn org.json.**
