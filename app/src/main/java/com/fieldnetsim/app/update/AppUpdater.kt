@@ -61,7 +61,7 @@ sealed class UpdateUiState {
 
 object AppUpdater {
     const val MANIFEST_URL =
-        "https://github.com/cgfxxxnjft/field-net-sim/releases/latest/download/latest.json"
+        "https://raw.githubusercontent.com/cgfxxxnjft/field-net-sim/releases/latest.json"
 
     fun checkLatestRelease(): ReleaseManifest {
         val conn = openFollowingRedirects(MANIFEST_URL)
