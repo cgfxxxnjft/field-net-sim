@@ -1,0 +1,8 @@
+{
+  "versionCode": 5,
+  "versionName": "1.2.1",
+  "changelog": "• Fixed Push-to-Hold (Click-Through no longer hijacks Hold Mode or spams popups!)\n• Made the floating ▾ dropdown menu smoothly scrollable so you can reach every preset inside any app\n• Picking a preset in Push-to-Hold mode arms it cleanly instead of sticking ON\n• Shows live active readout (40ms ±30 • 2% loss) on Mike's Template",
+  "arm64Url": "https://raw.githubusercontent.com/cgfxxxnjft/field-net-sim/releases/FieldNetSim-arm64.apk",
+  "armeabiUrl": "https://raw.githubusercontent.com/cgfxxxnjft/field-net-sim/releases/FieldNetSim-armeabi.apk",
+  "universalUrl": "https://raw.githubusercontent.com/cgfxxxnjft/field-net-sim/releases/FieldNetSim-arm64.apk"
+}
